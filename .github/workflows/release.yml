@@ -38,7 +38,7 @@ jobs:
     timeout-minutes: 60
     name: Package
     needs: test
-    if: github.repository == 'tinkerologie/homebridge-actronair-neo'
+    if: github.repository == 'ruaan-deysel/homebridge-actronair-neo'
     runs-on: ubuntu-latest
     permissions:
       contents: read # check out the repository
