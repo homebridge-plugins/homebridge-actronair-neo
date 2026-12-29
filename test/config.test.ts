@@ -113,4 +113,29 @@ describe('config.schema.json form visibility', () => {
       'debug',
     ])
   })
+
+  it('declares required fields as a JSON Schema array on the containing object', () => {
+    expect(schema.schema.required).toEqual(['name'])
+    for (const requiredKey of schema.schema.required as string[])
+      expect(Object.hasOwn(props, requiredKey)).toBe(true)
+
+    const visit = (node: unknown, path: string) => {
+      if (!node || typeof node !== 'object')
+        return
+      if (Array.isArray(node)) {
+        node.forEach((item, index) => visit(item, `${path}[${index}]`))
+        return
+      }
+      for (const [key, value] of Object.entries(node)) {
+        if (key === 'required') {
+          expect(Array.isArray(value), `${path}.required must be an array`).toBe(true)
+          for (const entry of value as unknown[])
+            expect(typeof entry, `${path}.required entries must be strings`).toBe('string')
+        }
+        visit(value, `${path}.${key}`)
+      }
+    }
+
+    visit(schema, 'config.schema.json')
+  })
 })

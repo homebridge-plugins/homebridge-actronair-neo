@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Replaced legacy per-field boolean `required` properties in `config.schema.json` with a standard JSON Schema `"required": ["name"]` array on the root `schema` object to satisfy Homebridge Verified Plugin schema validation. (#79)
+
 ## [1.4.0] - 2026-12-22
 
 ### Added
