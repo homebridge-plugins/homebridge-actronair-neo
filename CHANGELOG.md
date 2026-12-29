@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-30
+
+### Fixed
+
+- Replaced legacy per-field boolean `required` properties in `config.schema.json` with a standard JSON Schema `"required": ["name"]` array on the root `schema` object to satisfy Homebridge Verified Plugin schema validation. (#79)
+- Updated the repository guard in `.github/workflows/release.yml` to `ruaan-deysel/homebridge-actronair-neo` following the repository transfer so releases publish cleanly on merge. (#79)
+
 ## [1.4.0] - 2026-12-22
 
 ### Added
