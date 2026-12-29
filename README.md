@@ -4,6 +4,7 @@
 [![npm](https://img.shields.io/npm/v/homebridge-actronair-neo/latest?label=latest)](https://www.npmjs.com/package/homebridge-actronair-neo)
 [![GitHub release](https://img.shields.io/github/v/release/tinkerologie/homebridge-actronair-neo.svg)](https://github.com/tinkerologie/homebridge-actronair-neo/releases)
 [![npm](https://img.shields.io/npm/dt/homebridge-actronair-neo)](https://www.npmjs.com/package/homebridge-actronair-neo)
+[![certified-by-homebridge](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/homebridge/plugins/latest/assets/badges/homebridge-actronair-neo.json&style=flat&logo=homebridge&logoColor=white&label=)](https://github.com/homebridge/plugins/wiki/Certified-by-Homebridge)
 [![License](https://img.shields.io/github/license/tinkerologie/homebridge-actronair-neo)](./LICENSE)
 <!-- BADGES:END -->
 
