@@ -2,4 +2,4 @@
 export const PLATFORM_NAME = 'ActronAirNeo'
 
 /** Must match the name field in package.json. */
-export const PLUGIN_NAME = 'homebridge-actronair-neo'
+export const PLUGIN_NAME = '@homebridge-plugins/homebridge-actronair-neo'

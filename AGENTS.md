@@ -7,7 +7,7 @@
 | Key | Value |
 | --- | --- |
 | **Name** | Homebridge ActronAir Neo Plugin |
-| **Repository** | `github.com/tinkerologie/homebridge-actronair-neo` |
+| **Repository** | `github.com/homebridge-plugins/homebridge-actronair-neo` |
 | **Default Branch** | `main` |
 | **Description** | Homebridge plugin exposing ActronAir Neo air conditioning systems to Apple HomeKit and Matter. |
 
@@ -356,7 +356,7 @@ These rules apply to every contributor, including AI coding agents. The full org
 
 ### Issue tracker
 
-Issues are tracked in GitHub Issues on `tinkerologie/homebridge-actronair-neo`, managed with the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Issues are tracked in GitHub Issues on `homebridge-plugins/homebridge-actronair-neo`, managed with the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

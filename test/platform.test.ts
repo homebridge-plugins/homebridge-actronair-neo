@@ -328,7 +328,7 @@ describe('actronAirNeoPlatform', () => {
     expect(p.capabilities?.model).toBe('NTW-1000')
 
     expect(api.matter.registerPlatformAccessories).toHaveBeenCalledWith(
-      'homebridge-actronair-neo',
+      '@homebridge-plugins/homebridge-actronair-neo',
       'ActronAirNeo',
       expect.arrayContaining([
         expect.objectContaining({ UUID: 'matter-uuid-matter:neo000000' }),
@@ -336,7 +336,7 @@ describe('actronAirNeoPlatform', () => {
     )
     expect(api.matter.updateAccessoryState.mock.calls.some((call: unknown[]) => call[0] === 'matter-uuid-matter:neo000000')).toBe(true)
     expect(api.matter.unregisterPlatformAccessories).toHaveBeenCalledWith(
-      'homebridge-actronair-neo',
+      '@homebridge-plugins/homebridge-actronair-neo',
       'ActronAirNeo',
       [staleMatter],
     )

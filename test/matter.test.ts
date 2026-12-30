@@ -1334,7 +1334,7 @@ describe('matter bridge', () => {
     await bridge.sync([allDiscovered[0]])
     expect(spies.unregisterPlatformAccessories).toHaveBeenCalledTimes(2)
     expect(spies.unregisterPlatformAccessories).toHaveBeenLastCalledWith(
-      'homebridge-actronair-neo',
+      '@homebridge-plugins/homebridge-actronair-neo',
       'ActronAirNeo',
       [stale],
     )

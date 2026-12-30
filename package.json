@@ -1,18 +1,21 @@
 {
-  "name": "homebridge-actronair-neo",
+  "name": "@homebridge-plugins/homebridge-actronair-neo",
   "displayName": "ActronAir Neo",
   "type": "module",
   "version": "1.4.1",
   "description": "Homebridge plugin for ActronAir Neo air conditioning systems",
   "author": "Ruaan Deysel",
   "license": "Apache-2.0",
-  "homepage": "https://github.com/ruaan-deysel/homebridge-actronair-neo#readme",
+  "homepage": "https://github.com/homebridge-plugins/homebridge-actronair-neo#readme",
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ruaan-deysel/homebridge-actronair-neo.git"
+    "url": "git+https://github.com/homebridge-plugins/homebridge-actronair-neo.git"
   },
   "bugs": {
-    "url": "https://github.com/ruaan-deysel/homebridge-actronair-neo/issues"
+    "url": "https://github.com/homebridge-plugins/homebridge-actronair-neo/issues"
   },
   "keywords": [
     "homebridge-plugin",
