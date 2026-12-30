@@ -183,7 +183,7 @@ describe('hapBridge', () => {
 
     expect(spies.registerPlatformAccessories).toHaveBeenCalledTimes(fullDiscovered.length)
     expect(spies.unregisterPlatformAccessories).toHaveBeenCalledWith(
-      'homebridge-actronair-neo',
+      '@homebridge-plugins/homebridge-actronair-neo',
       'ActronAirNeo',
       [stale],
     )
@@ -204,7 +204,7 @@ describe('hapBridge', () => {
 
     bridge.sync(fullDiscovered.filter(d => d.id !== 'zone-1'))
     expect(spies.unregisterPlatformAccessories).toHaveBeenCalledWith(
-      'homebridge-actronair-neo',
+      '@homebridge-plugins/homebridge-actronair-neo',
       'ActronAirNeo',
       [zone1],
     )

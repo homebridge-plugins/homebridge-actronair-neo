@@ -1,11 +1,11 @@
 # Homebridge ActronAir Neo
 
 <!-- BADGES:START -->
-[![npm](https://img.shields.io/npm/v/homebridge-actronair-neo/latest?label=latest)](https://www.npmjs.com/package/homebridge-actronair-neo)
-[![GitHub release](https://img.shields.io/github/v/release/tinkerologie/homebridge-actronair-neo.svg)](https://github.com/tinkerologie/homebridge-actronair-neo/releases)
-[![npm](https://img.shields.io/npm/dt/homebridge-actronair-neo)](https://www.npmjs.com/package/homebridge-actronair-neo)
-[![certified-by-homebridge](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/homebridge/plugins/latest/assets/badges/homebridge-actronair-neo.json&style=flat)](https://github.com/homebridge/plugins/wiki/Certified-by-Homebridge)
-[![License](https://img.shields.io/github/license/tinkerologie/homebridge-actronair-neo)](./LICENSE)
+[![npm](https://img.shields.io/npm/v/@homebridge-plugins/homebridge-actronair-neo/latest?label=latest)](https://www.npmjs.com/package/@homebridge-plugins/homebridge-actronair-neo)
+[![GitHub release](https://img.shields.io/github/v/release/homebridge-plugins/homebridge-actronair-neo.svg)](https://github.com/homebridge-plugins/homebridge-actronair-neo/releases)
+[![npm](https://img.shields.io/npm/dt/@homebridge-plugins/homebridge-actronair-neo)](https://www.npmjs.com/package/@homebridge-plugins/homebridge-actronair-neo)
+[![certified-by-homebridge](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/homebridge/plugins/latest/assets/badges/@homebridge-plugins/homebridge-actronair-neo.json&style=flat)](https://github.com/homebridge/plugins/wiki/Certified-by-Homebridge)
+[![License](https://img.shields.io/github/license/homebridge-plugins/homebridge-actronair-neo)](./LICENSE)
 <!-- BADGES:END -->
 
 Control your ActronAir Neo air conditioning system with Apple HomeKit and Matter using Homebridge.
@@ -61,7 +61,7 @@ simply aren't created. The detected model and capabilities are logged once at st
 
 ## Matter Support
 
-Starting with Homebridge 2.x and plugin v1.3.0, `homebridge-actronair-neo` supports native Matter in dual-stack mode alongside HomeKit (HAP). When Homebridge's Matter bridge is enabled, your ActronAir Neo system is exposed as native Matter accessories:
+Starting with Homebridge 2.x and plugin v1.3.0, `@homebridge-plugins/homebridge-actronair-neo` supports native Matter in dual-stack mode alongside HomeKit (HAP). When Homebridge's Matter bridge is enabled, your ActronAir Neo system is exposed as native Matter accessories:
 
 - **Master HVAC Thermostat:** Mapped to Matter `Thermostat` with standard cooling/heating setpoints, deadband management, system mode controls (Off, Cool, Heat, Auto), and optional child endpoints for `FanControl` and `RelativeHumidityMeasurement`.
 - **Zone Accessories:** Exposed either as Matter Thermostats (with battery status for wireless zone sensors) when **Enable zone control** is enabled, or On/Off Switches with child temperature and humidity sensors.
@@ -80,7 +80,7 @@ This allows integrating your ActronAir Neo system across Matter-compatible smart
 ## Installation
 
 1. Search for "ActronAir Neo" on the Plugins screen of Homebridge Config UI X.
-2. Install `homebridge-actronair-neo`.
+2. Install `@homebridge-plugins/homebridge-actronair-neo`.
 3. Open the plugin settings and link your account (see [Configuration](#configuration)).
 
 ## Configuration
@@ -137,5 +137,5 @@ for details.
 ## Support
 
 If you encounter any issues or have feature requests, please
-[open an issue](https://github.com/tinkerologie/homebridge-actronair-neo/issues) on
+[open an issue](https://github.com/homebridge-plugins/homebridge-actronair-neo/issues) on
 GitHub.
