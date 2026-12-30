@@ -130,6 +130,21 @@ export class ActronAirNeoPlatform implements DynamicPlatformPlugin {
       return
 
     const { serial, status, capabilities } = discovery
+    const discoveredZones: Discovered[] = status.lastKnownState.RemoteZoneInfo
+      .map((zone, zoneIndex) => ({ zone, zoneIndex }))
+      .filter(({ zone }) => zone.NV_Exists && zone.NV_Title)
+      .map(({ zone, zoneIndex }) => ({
+        // Index-only, deliberately not including NV_Title: RemoteZoneInfo is a fixed-size
+        // array keyed by physical zone slot, and the name is user-editable in the ActronAir
+        // app — folding it into the identity meant a rename orphaned the HomeKit accessory
+        // (lost room placement, scenes, automations). See HapBridge.resolveZoneUuid() for
+        // migration of accessories cached under the old `zone-${index}-${title}` scheme.
+        id: `zone-${zoneIndex}`,
+        displayName: sanitizeAccessoryName(zone.NV_Title as string, `Zone ${zoneIndex + 1}`),
+        kind: 'zone' as const,
+        zoneIndex,
+      }))
+
     const discovered: Discovered[] = [
       // Sanitised like a zone name: `name` is free text in config.json, and it now seeds the
       // fan service's ConfiguredName as well as its own — HAP validates both.
@@ -147,14 +162,18 @@ export class ActronAirNeoPlatform implements DynamicPlatformPlugin {
         : []),
       { id: 'neo-continuous-fan-mode', displayName: 'Continuous Mode', kind: 'continuousFan' },
       { id: 'neo-after-hours-mode', displayName: 'After Hours', kind: 'afterHours' },
-      // Only registered when the reading is usable — see NeoCapabilities.outdoorTempUsable.
-      // A sentinel (3000), sensor error, or implausible value would otherwise permanently
-      // stick an invalid CurrentTemperature accessory in HomeKit.
-      ...(capabilities.outdoorTempUsable
-        ? [
-            { id: 'neo-outdoor-temp', displayName: 'Outdoor Temperature', kind: 'outdoorTemp' as const },
-          ]
-        : []),
+      // Only added when the reading is usable — see NeoCapabilities.outdoorTempUsable.
+      // When no usable reading is available at startup, keep any already-cached outdoor sensor
+      // rather than unregistering it (preserving room placement and automations); it reports
+      // No Response until a usable reading arrives.
+      {
+        id: 'neo-outdoor-temp',
+        displayName: 'Outdoor Temperature',
+        kind: 'outdoorTemp',
+        ...(capabilities.outdoorTempUsable
+          ? {}
+          : { onlyIfCached: true }),
+      },
       // Only registered when the unit reports TurboMode.Supported — exposing a control
       // the hardware can't honour would give a switch that silently does nothing.
       ...(capabilities.supportsTurbo
@@ -162,25 +181,14 @@ export class ActronAirNeoPlatform implements DynamicPlatformPlugin {
             { id: 'neo-turbo-mode', displayName: 'Turbo Mode', kind: 'turbo' as const },
           ]
         : []),
-      ...status.lastKnownState.RemoteZoneInfo
-        .map((zone, zoneIndex) => ({ zone, zoneIndex }))
-        .filter(({ zone }) => zone.NV_Exists && zone.NV_Title)
-        .map(({ zone, zoneIndex }) => ({
-          // Index-only, deliberately not including NV_Title: RemoteZoneInfo is a fixed-size
-          // array keyed by physical zone slot, and the name is user-editable in the ActronAir
-          // app — folding it into the identity meant a rename orphaned the HomeKit accessory
-          // (lost room placement, scenes, automations). See HapBridge.resolveZoneUuid() for
-          // migration of accessories cached under the old `zone-${index}-${title}` scheme.
-          id: `zone-${zoneIndex}`,
-          displayName: sanitizeAccessoryName(zone.NV_Title as string, `Zone ${zoneIndex + 1}`),
-          kind: 'zone' as const,
-          zoneIndex,
-        })),
+      ...discoveredZones,
     ]
+
+    const syncOptions = { preserveCachedZones: discoveredZones.length === 0 }
 
     if (this.hapBridge.isSupported && !this.session.isClosed) {
       try {
-        this.hapBridge.sync(discovered)
+        this.hapBridge.sync(discovered, syncOptions)
       }
       catch (error) {
         this.log.error(`Accessory sync failed: ${(error as Error).message}`)
@@ -189,7 +197,7 @@ export class ActronAirNeoPlatform implements DynamicPlatformPlugin {
 
     if (this.matterBridge.isSupported && !this.session.isClosed) {
       try {
-        await this.matterBridge.sync(discovered)
+        await this.matterBridge.sync(discovered, syncOptions)
       }
       catch (error) {
         this.log.error(`Matter accessory sync failed: ${(error as Error).message}`)

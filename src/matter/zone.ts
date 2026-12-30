@@ -69,11 +69,21 @@ export function buildZoneMatterAccessory(
   const batteryState = getBatteryState()
   // A restored endpoint is reused as cached whenever device type, parts and features match
   // (Homebridge's AccessoryManager), so a powerSource cluster the cache lacks would never be
-  // created and every battery update would fail. Follow the cache: a sensor that joins later
-  // gets no battery reading rather than an error on every update. Re-registering to add the
-  // cluster would cost the user the accessory's room and automations in their Matter apps.
-  const hasPowerSource = batteryState !== undefined
-    && (cached === undefined || cached.clusters?.[clusters.powerSource] !== undefined)
+  // created and every battery update would fail. Conversely, when a cached endpoint already
+  // has powerSource, preserve it even if the battery reading is absent at startup (reporting
+  // null remaining percent until a reading arrives) rather than dropping the cluster.
+  const cachedHasPowerSource = cached?.clusters?.[clusters.powerSource] !== undefined
+  const hasPowerSource = cached !== undefined
+    ? cachedHasPowerSource
+    : batteryState !== undefined
+  const cachedPowerSource = cached?.clusters?.[clusters.powerSource] as Record<string, unknown> | undefined
+  const initialPowerSource = batteryState ?? {
+    batChargeLevel: enums.batChargeLevel.Ok,
+    ...cachedPowerSource,
+    batPercentRemaining: null,
+  }
+  const cachedHasTempPart = cached?.parts?.some(p => p.id === 'temperature') ?? false
+  const cachedHasHumidityPart = cached?.parts?.some(p => p.id === 'humidity') ?? false
   let hasTemperaturePart = false
   let hasHumidityPart = false
 
@@ -91,8 +101,8 @@ export function buildZoneMatterAccessory(
       }),
     }
 
-    if (hasPowerSource && batteryState) {
-      clusterMap[clusters.powerSource] = batteryState
+    if (hasPowerSource) {
+      clusterMap[clusters.powerSource] = initialPowerSource
     }
 
     accessory = {
@@ -146,13 +156,13 @@ export function buildZoneMatterAccessory(
       },
     }
 
-    if (hasPowerSource && batteryState) {
-      clusterMap[clusters.powerSource] = batteryState
+    if (hasPowerSource) {
+      clusterMap[clusters.powerSource] = initialPowerSource
     }
 
     const parts: MatterAccessoryPart[] = []
 
-    if (liveTemp !== undefined) {
+    if (liveTemp !== undefined || cachedHasTempPart) {
       hasTemperaturePart = true
       parts.push({
         id: 'temperature',
@@ -160,14 +170,16 @@ export function buildZoneMatterAccessory(
         deviceType: matter.deviceTypes.TemperatureSensor,
         clusters: {
           [clusters.temperatureMeasurement]: {
-            measuredValue: Math.round(liveTemp * 100),
+            measuredValue: liveTemp !== undefined
+              ? Math.round(liveTemp * 100)
+              : null,
           },
         },
       })
     }
 
     const liveHumidity = controller.getZoneHumidity(zi)
-    if (liveHumidity !== undefined) {
+    if (liveHumidity !== undefined || cachedHasHumidityPart) {
       hasHumidityPart = true
       parts.push({
         id: 'humidity',
@@ -175,7 +187,9 @@ export function buildZoneMatterAccessory(
         deviceType: matter.deviceTypes.HumiditySensor,
         clusters: {
           [clusters.relativeHumidityMeasurement]: {
-            measuredValue: Math.round(liveHumidity * 100),
+            measuredValue: liveHumidity !== undefined
+              ? Math.round(liveHumidity * 100)
+              : null,
           },
         },
       })
@@ -301,9 +315,13 @@ export function buildZoneMatterAccessory(
 
       if (hasPowerSource && (all || sensorChanged)) {
         const bat = getBatteryState()
-        if (bat) {
-          pushClusterState(host, uuid, clusters.powerSource, bat, `zone ${zi} powerSource state`)
-        }
+        pushClusterState(
+          host,
+          uuid,
+          clusters.powerSource,
+          bat ?? { batPercentRemaining: null },
+          `zone ${zi} powerSource state`,
+        )
       }
     },
   }

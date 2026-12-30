@@ -1,5 +1,5 @@
 import type { API, PlatformAccessory } from 'homebridge'
-import type { Discovered } from '../discovered.js'
+import type { Discovered, SyncOptions } from '../discovered.js'
 import type { HapAccessoryContext, HapBinding } from './types.js'
 import { PLATFORM_NAME, PLUGIN_NAME } from '../settings.js'
 import { AfterHoursAccessory } from './afterHours.js'
@@ -63,14 +63,37 @@ export class HapBridge {
    * - reconciles stale service `Name` characteristics while preserving exact Master sub-service suffixes;
    * - prunes genuinely stale accessories and disposes their subscriptions.
    */
-  sync(discovered: Discovered[]): void {
+  sync(discovered: Discovered[], options?: SyncOptions): void {
     if (!this.isSupported || this.disposed)
       return
 
+    let devices = discovered
+    if (options?.preserveCachedZones) {
+      const cachedZones: Discovered[] = this.accessories
+        .filter(a => a.context.device?.kind === 'zone' && typeof a.context.device.zoneIndex === 'number')
+        .map(a => ({
+          id: `zone-${a.context.device.zoneIndex as number}`,
+          displayName: a.displayName,
+          kind: 'zone' as const,
+          zoneIndex: a.context.device.zoneIndex as number,
+          onlyIfCached: true,
+        }))
+      if (cachedZones.length > 0) {
+        this.host.log.warn(`Discovery returned no zones — keeping ${cachedZones.length} cached zone accessories (showing No Response until zone data arrives).`)
+        devices = [
+          ...discovered,
+          ...cachedZones,
+        ]
+      }
+    }
+
     const wanted = new Set<string>()
 
-    for (const device of discovered) {
+    for (const device of devices) {
       const uuid = this.resolveZoneUuid(device) ?? this.host.api.hap.uuid.generate(device.id)
+      const existing = this.accessories.find(a => a.UUID === uuid)
+      if (device.onlyIfCached && !existing)
+        continue
       if (wanted.has(uuid)) {
         // Zone names are user-editable and can collide (including near-collisions like a
         // trailing space); the id already includes the zone index, so this only fires for
@@ -79,27 +102,27 @@ export class HapBridge {
         continue
       }
       wanted.add(uuid)
-      const existing = this.accessories.find(a => a.UUID === uuid)
+      const { onlyIfCached: _onlyIfCached, ...deviceInfo } = device
       const PlatformAccessoryCtor = this.host.api.platformAccessory
-      const accessory = existing ?? new PlatformAccessoryCtor(device.displayName, uuid)
-      accessory.context.device = device
+      const accessory = existing ?? new PlatformAccessoryCtor(deviceInfo.displayName, uuid)
+      accessory.context.device = deviceInfo
 
       // A cached accessory keeps the name it was registered under, so a rename in the
       // ActronAir app — or a name this plugin has since had to sanitise for HAP — would stay
       // stale forever, and HAP would keep warning about it on every restart.
-      const renamed = Boolean(existing && accessory.displayName !== device.displayName)
+      const renamed = Boolean(existing && accessory.displayName !== deviceInfo.displayName)
       if (renamed)
-        accessory.displayName = device.displayName
+        accessory.displayName = deviceInfo.displayName
 
       try {
         // Keep the previous subscription usable if the replacement cannot initialize.
-        const binding = this.build(device, accessory)
+        const binding = this.build(deviceInfo, accessory)
         this.bindings.get(uuid)?.dispose()
         this.bindings.set(uuid, binding)
       }
       catch (error) {
         // One broken accessory must not stop the others from registering.
-        this.host.log.error(`Failed to initialize accessory "${device.displayName}": ${(error as Error).message}`)
+        this.host.log.error(`Failed to initialize accessory "${deviceInfo.displayName}": ${(error as Error).message}`)
         // A brand-new accessory has no services yet, so registering it would publish an empty
         // tile to HomeKit. Skip it; the next discovery retries. A cached one carries on below:
         // it stays in `wanted`, so it is never pruned, and keeps its cached services.
@@ -109,7 +132,7 @@ export class HapBridge {
 
       if (existing) {
         this.host.log.info(`Restoring accessory from cache: ${accessory.displayName}`)
-        const staleServiceName = this.reconcileServiceNames(device, accessory)
+        const staleServiceName = this.reconcileServiceNames(deviceInfo, accessory)
         // Persist only on a real change; without the write the cache is rebuilt from the old
         // value on next shutdown, with it every restart would rewrite the cache for nothing.
         if (renamed || staleServiceName)

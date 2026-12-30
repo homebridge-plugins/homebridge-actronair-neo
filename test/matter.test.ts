@@ -1547,4 +1547,142 @@ describe('matter bridge', () => {
     )
     bridge.dispose()
   })
+
+  it('skips uncached onlyIfCached devices, preserves cached ones, and preserves cached sensor parts/clusters with null values when readings are absent at startup', async () => {
+    const { host, spies, state } = makeHost({ zonesAsHeaterCoolers: false }, { externalsOnly: false })
+    const unavailableTree = JSON.parse(JSON.stringify(restStatus.lastKnownState))
+    unavailableTree.MasterInfo.LiveOutdoorTemp_oC = 3000
+    unavailableTree.MasterInfo.LiveHumidity_pc = 999
+    unavailableTree.RemoteZoneInfo[0].LiveTemp_oC = 3000
+    delete unavailableTree.RemoteZoneInfo[0].LiveHumidity_pc
+    unavailableTree.AirconSystem.Peripherals = []
+    state.replace(unavailableTree)
+
+    const bridge = new MatterBridge(host)
+    // Cache Master (with humidity part), Outdoor Temp, and Zone 0 (with temperature, humidity, and powerSource)
+    bridge.configureAccessory({
+      UUID: 'matter-uuid-matter:NEO123456',
+      displayName: 'Air Conditioner',
+      parts: [
+        { id: 'fan' },
+        { id: 'humidity' },
+      ],
+    } as never)
+    bridge.configureAccessory({
+      UUID: 'matter-uuid-matter:neo-outdoor-temp',
+      displayName: 'Outdoor Temperature',
+      context: {
+        device: { id: 'neo-outdoor-temp', displayName: 'Outdoor Temperature', kind: 'outdoorTemp' },
+      },
+    } as never)
+    bridge.configureAccessory({
+      UUID: 'matter-uuid-matter:zone-0',
+      displayName: 'Zone A',
+      context: {
+        device: {
+          id: 'zone-0',
+          displayName: 'Zone A',
+          kind: 'zone',
+          zoneIndex: 0,
+        },
+      },
+      clusters: {
+        onOff: {},
+        powerSource: { batChargeLevel: 0 },
+      },
+      parts: [
+        { id: 'temperature' },
+        { id: 'humidity' },
+      ],
+    } as never)
+
+    await bridge.sync([
+      { id: 'NEO123456', displayName: 'Air Conditioner', kind: 'master' },
+      {
+        id: 'neo-outdoor-temp',
+        displayName: 'Outdoor Temperature',
+        kind: 'outdoorTemp',
+        onlyIfCached: true,
+      },
+      {
+        id: 'zone-0',
+        displayName: 'Zone A',
+        kind: 'zone',
+        zoneIndex: 0,
+      },
+    ])
+
+    expect(spies.unregisterPlatformAccessories).not.toHaveBeenCalled()
+    const registered = spies.registerPlatformAccessories.mock.calls[0][2] as Array<{
+      UUID: string
+      clusters?: Record<string, Record<string, unknown>>
+      parts?: Array<{ id: string, clusters?: Record<string, Record<string, unknown>> }>
+    }>
+    const masterAcc = registered.find(a => a.UUID === 'matter-uuid-matter:NEO123456')!
+    const outdoorAcc = registered.find(a => a.UUID === 'matter-uuid-matter:neo-outdoor-temp')!
+    const zoneAcc = registered.find(a => a.UUID === 'matter-uuid-matter:zone-0')!
+
+    expect(masterAcc.parts?.find(p => p.id === 'humidity')?.clusters?.relativeHumidityMeasurement?.measuredValue).toBeNull()
+    expect(outdoorAcc.clusters?.temperatureMeasurement?.measuredValue).toBeNull()
+    expect(zoneAcc.clusters?.powerSource?.batPercentRemaining).toBeNull()
+    expect(zoneAcc.parts?.find(p => p.id === 'temperature')?.clusters?.temperatureMeasurement?.measuredValue).toBeNull()
+    expect(zoneAcc.parts?.find(p => p.id === 'humidity')?.clusters?.relativeHumidityMeasurement?.measuredValue).toBeNull()
+
+    // When fresh readings arrive, all preserved sensors update with real values.
+    spies.updateAccessoryState.mockClear()
+    const recoveredTree = JSON.parse(JSON.stringify(restStatus.lastKnownState))
+    recoveredTree.MasterInfo.LiveOutdoorTemp_oC = 19.5
+    recoveredTree.LiveAircon.OutdoorUnit.AmbientSensErr = false
+    state.replace(recoveredTree)
+
+    expect(spies.updateAccessoryState).toHaveBeenCalledWith('matter-uuid-matter:neo-outdoor-temp', 'temperatureMeasurement', { measuredValue: 1950 })
+    expect(spies.updateAccessoryState).toHaveBeenCalledWith('matter-uuid-matter:zone-0', 'temperatureMeasurement', { measuredValue: 2120 }, 'temperature')
+    expect(spies.updateAccessoryState).toHaveBeenCalledWith('matter-uuid-matter:zone-0', 'relativeHumidityMeasurement', { measuredValue: 6650 }, 'humidity')
+    expect(spies.updateAccessoryState).toHaveBeenCalledWith(
+      'matter-uuid-matter:zone-0',
+      'powerSource',
+      expect.objectContaining({ batPercentRemaining: 104 }),
+    )
+    bridge.dispose()
+  })
+
+  it('preserves cached Matter zones when preserveCachedZones is true and recovers when zone data arrives', async () => {
+    const { host, spies, log, state } = makeHost({ zonesAsHeaterCoolers: false }, { externalsOnly: false })
+    const emptyTree = JSON.parse(JSON.stringify(restStatus.lastKnownState))
+    emptyTree.RemoteZoneInfo = []
+    state.replace(emptyTree)
+
+    const bridge = new MatterBridge(host)
+    bridge.configureAccessory({
+      UUID: 'matter-uuid-matter:zone-0',
+      displayName: 'Zone A',
+      context: {
+        device: {
+          id: 'zone-0',
+          displayName: 'Zone A',
+          kind: 'zone',
+          zoneIndex: 0,
+        },
+      },
+      clusters: { onOff: {} },
+      parts: [
+        { id: 'temperature' },
+      ],
+    } as never)
+
+    await bridge.sync(
+      [
+        { id: 'NEO123456', displayName: 'Air Conditioner', kind: 'master' },
+      ],
+      { preserveCachedZones: true },
+    )
+
+    expect(spies.unregisterPlatformAccessories).not.toHaveBeenCalled()
+    expect(log.warn).toHaveBeenCalledWith(expect.stringMatching(/keeping 1 cached matter zone/i))
+
+    spies.updateAccessoryState.mockClear()
+    state.replace(JSON.parse(JSON.stringify(restStatus.lastKnownState)))
+    expect(spies.updateAccessoryState).toHaveBeenCalledWith('matter-uuid-matter:zone-0', 'temperatureMeasurement', { measuredValue: 2120 }, 'temperature')
+    bridge.dispose()
+  })
 })

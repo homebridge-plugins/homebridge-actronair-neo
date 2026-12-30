@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-31
+
 ### Changed
 
-- Rename package to `@homebridge-plugins/homebridge-actronair-neo`
+- Renamed package to `@homebridge-plugins/homebridge-actronair-neo` following transfer to the `homebridge-plugins` organisation. (#83)
+
+### Fixed
+
+- Preserved already-cached outdoor temperature sensors, zone sensor services (`TemperatureSensor`, `HumiditySensor`, `Battery`), Matter sensor parts/clusters, and cached zone accessories across Homebridge restarts when readings are unavailable or the discovered zone list is empty, preventing loss of room assignments and automations. New sensors are still only added once a usable reading is present, and preserved sensors/zones report No Response (`SERVICE_COMMUNICATION_FAILURE` in HomeKit, `null` measurements in Matter) until fresh readings or zone data arrive. (#85)
 
 ## [1.4.1] - 2026-12-30
 

@@ -129,6 +129,7 @@ export function configureHapThresholdCharacteristic(
   bounds: HapSetpointBounds,
   get: () => CharacteristicValue,
   set: (value: CharacteristicValue) => Promise<void>,
+  initialValue?: CharacteristicValue,
 ): void {
   service.getCharacteristic(characteristicType)
     .setProps({
@@ -136,7 +137,7 @@ export function configureHapThresholdCharacteristic(
       maxValue: bounds.max,
       minStep: 0.5,
     })
-    .updateValue(get())
+    .updateValue(initialValue ?? get())
     .onGet(get)
     .onSet(set)
 }

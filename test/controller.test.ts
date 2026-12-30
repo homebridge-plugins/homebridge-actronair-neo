@@ -874,4 +874,29 @@ describe('neoHvacController — Zones (enablement, operating state, sensors, and
     })
     expect(sendCommand).not.toHaveBeenCalled()
   })
+
+  it('reports unavailable zones and rejects zone writes with offline when RemoteZoneInfo is empty or NV_Exists is false', async () => {
+    const sendCommand = vi.fn(async () => ({ type: 'ack' }))
+    const { state, controller } = createHarness({ sendCommand })
+
+    expect(controller.isZoneAvailable(0)).toBe(true)
+    expect(controller.isZoneAvailable(7)).toBe(false)
+
+    state.replace(createTree({ RemoteZoneInfo: [] }))
+    expect(controller.isZoneAvailable(0)).toBe(false)
+
+    await expect(controller.setZoneEnabled(0, true)).rejects.toMatchObject({
+      name: 'NeoControlError',
+      reason: 'offline',
+    })
+    await expect(controller.setZoneHeatSetpoint(0, 21)).rejects.toMatchObject({
+      name: 'NeoControlError',
+      reason: 'offline',
+    })
+    await expect(controller.setZoneCoolSetpoint(0, 24)).rejects.toMatchObject({
+      name: 'NeoControlError',
+      reason: 'offline',
+    })
+    expect(sendCommand).not.toHaveBeenCalled()
+  })
 })

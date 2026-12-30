@@ -464,4 +464,77 @@ describe('hapBridge', () => {
     ])
     expect(spies.registerPlatformAccessories).not.toHaveBeenCalled()
   })
+
+  it('skips registering an onlyIfCached device when absent from cache, but preserves and binds one that is cached', () => {
+    const { bridge, spies, state } = createBridgeHarness({
+      mutateTree: (tree) => {
+        tree.MasterInfo.LiveOutdoorTemp_oC = 3000
+      },
+    })
+    const outdoorDevice: Discovered = {
+      id: 'neo-outdoor-temp',
+      displayName: 'Outdoor Temperature',
+      kind: 'outdoorTemp',
+      onlyIfCached: true,
+    }
+
+    // Absent from cache -> not registered.
+    bridge.sync([outdoorDevice])
+    expect(spies.registerPlatformAccessories).not.toHaveBeenCalled()
+    expect(bridge.accessories).toHaveLength(0)
+
+    // Already cached -> kept (never unregistered), bound without persisting onlyIfCached, reports No Response until a reading arrives.
+    const cachedOutdoor = new FakePlatformAccessory('Outdoor Temperature', 'uuid-neo-outdoor-temp', {
+      cachedServices: [FakeServiceTokens.TemperatureSensor],
+    })
+    bridge.configureAccessory(cachedOutdoor as never)
+
+    bridge.sync([outdoorDevice])
+    expect(spies.registerPlatformAccessories).not.toHaveBeenCalled()
+    expect(spies.unregisterPlatformAccessories).not.toHaveBeenCalled()
+    expect(cachedOutdoor.context.device).toEqual({
+      id: 'neo-outdoor-temp',
+      displayName: 'Outdoor Temperature',
+      kind: 'outdoorTemp',
+    })
+
+    const sensor = cachedOutdoor.getService(FakeServiceTokens.TemperatureSensor)!
+    expect(() => sensor.getCharacteristic(FakeCharacteristicTokens.CurrentTemperature).invokeGet())
+      .toThrow(expect.objectContaining({ hapStatus: -70402 }))
+
+    state.applyDelta({ 'MasterInfo.LiveOutdoorTemp_oC': 19.5 })
+    expect(sensor.getCharacteristic(FakeCharacteristicTokens.CurrentTemperature).invokeGet()).toBe(19.5)
+  })
+
+  it('preserves cached zones (including legacy UUIDs) when preserveCachedZones is true and binds them for recovery', () => {
+    const { bridge, spies, log, state } = createBridgeHarness({
+      mutateTree: (tree) => {
+        tree.RemoteZoneInfo = []
+      },
+    })
+    const cachedZone = new FakePlatformAccessory('Living Room', 'uuid-zone-0-Living Room', {
+      cachedServices: [FakeServiceTokens.Switch, FakeServiceTokens.TemperatureSensor],
+    })
+    cachedZone.context.device = { kind: 'zone', zoneIndex: 0, id: 'zone-0-Living Room' }
+    bridge.configureAccessory(cachedZone as never)
+
+    bridge.sync(
+      [
+        { id: 'NEO000000', displayName: 'ActronAir Neo', kind: 'master' },
+      ],
+      { preserveCachedZones: true },
+    )
+
+    expect(spies.unregisterPlatformAccessories).not.toHaveBeenCalled()
+    expect(log.warn).toHaveBeenCalledWith(expect.stringMatching(/keeping 1 cached zone/i))
+    expect(bridge.accessories).toContain(cachedZone)
+
+    const onChar = cachedZone.getService(FakeServiceTokens.Switch)!.getCharacteristic(FakeCharacteristicTokens.On)
+    expect(() => onChar.invokeGet()).toThrow(expect.objectContaining({ hapStatus: -70402 }))
+
+    // When zone data later returns via poll/MQTT, the preserved zone recovers automatically.
+    state.replace(structuredClone(fixtureTree))
+    expect(onChar.invokeGet()).toBe(true)
+    expect(cachedZone.getService(FakeServiceTokens.TemperatureSensor)!.getCharacteristic(FakeCharacteristicTokens.CurrentTemperature).invokeGet()).toBe(21.2)
+  })
 })
