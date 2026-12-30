@@ -24,6 +24,7 @@ function resolveFanModeSequence(
 export function buildMasterMatterAccessory(
   host: MatterBridgeHost,
   device: Discovered,
+  cached?: MatterAccessory,
 ): { accessory: MatterAccessory, binding: MatterBinding } {
   const matter = host.api.matter!
   const clusters = matterClusterNames(matter)
@@ -146,17 +147,21 @@ export function buildMasterMatterAccessory(
   })
 
   // Humidity child part
-  // Parts are fixed at registration: one added here is the only one update() may target.
+  // Parts are fixed at registration: only add when a usable reading is present, but preserve
+  // an already-cached humidity part (with measuredValue: null until a reading arrives).
   const liveHumidity = controller.getMasterHumidity()
-  const hasHumidityPart = liveHumidity !== undefined
-  if (liveHumidity !== undefined) {
+  const cachedHasHumidityPart = cached?.parts?.some(p => p.id === 'humidity') ?? false
+  const hasHumidityPart = liveHumidity !== undefined || cachedHasHumidityPart
+  if (hasHumidityPart) {
     parts.push({
       id: 'humidity',
       displayName: matterString(`${device.displayName} Humidity`),
       deviceType: matter.deviceTypes.HumiditySensor,
       clusters: {
         [clusters.relativeHumidityMeasurement]: {
-          measuredValue: Math.round(liveHumidity * 100),
+          measuredValue: liveHumidity !== undefined
+            ? Math.round(liveHumidity * 100)
+            : null,
         },
       },
     })

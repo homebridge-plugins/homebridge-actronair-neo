@@ -14,4 +14,18 @@ export interface Discovered {
   displayName: string
   kind: 'master' | 'zone' | 'away' | 'quiet' | 'continuousFan' | 'outdoorTemp' | 'afterHours' | 'turbo'
   zoneIndex?: number
+  /**
+   * When true, bridges only retain and bind an already-cached accessory with this identity
+   * rather than registering a new one (e.g. a sensor without a usable reading at startup).
+   */
+  onlyIfCached?: boolean
+}
+
+export interface SyncOptions {
+  /**
+   * When true (discovery returned no zones), bridges preserve already-cached zone accessories
+   * rather than unregistering them so a transient empty zone list never wipes rooms or
+   * automations. Preserved zones stay bound and report No Response until zone data arrives.
+   */
+  preserveCachedZones?: boolean
 }

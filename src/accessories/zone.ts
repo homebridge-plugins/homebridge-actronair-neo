@@ -66,10 +66,23 @@ export class ZoneAccessory implements HapBinding {
       .setCharacteristic(this.platform.Characteristic.Model, `${this.platform.capabilities?.model ?? 'ActronAir Neo'} Zone Controller`)
       .setCharacteristic(this.platform.Characteristic.SerialNumber, `${this.platform.serial}-zone-${zi}`)
 
-    const tempUsable = controller.getZoneTemperature(zi) !== undefined
-    const humidityUsable = controller.getZoneHumidity(zi) !== undefined
+    const initialTemp = controller.getZoneTemperature(zi)
+    const initialHumidity = controller.getZoneHumidity(zi)
     const sensorInfo = controller.getZoneSensor(zi)
-    const batteryUsable = sensorInfo.kind === 'wireless' && sensorInfo.batteryPct !== undefined
+    const initialBattery = sensorInfo.kind === 'wireless'
+      ? sensorInfo.batteryPct
+      : undefined
+    const tempUsable = initialTemp !== undefined
+    const humidityUsable = initialHumidity !== undefined
+    const batteryUsable = initialBattery !== undefined
+
+    // Seed last-known-good readings from initial state (just like OutdoorTempAccessory) so
+    // a reading that goes bad before HomeKit first reads it still keeps its real value, while
+    // a cached sensor restored without a usable reading stays undefined and reports No Response
+    // until a fresh reading arrives.
+    this.lastGoodTemp = initialTemp
+    this.lastGoodHumidity = initialHumidity
+    this.lastGoodBattery = initialBattery
 
     if (this.platform.cfg.zonesAsHeaterCoolers) {
       const existingSwitch = this.accessory.getService(this.platform.Service.Switch)
@@ -94,45 +107,29 @@ export class ZoneAccessory implements HapBinding {
       this.zoneService = this.accessory.getService(this.platform.Service.Switch)
         || this.accessory.addService(this.platform.Service.Switch)
 
-      if (tempUsable) {
-        this.temperatureService = this.accessory.getService(this.platform.Service.TemperatureSensor)
-          || this.accessory.addService(this.platform.Service.TemperatureSensor)
-      }
-      else {
-        const existingTempSensor = this.accessory.getService(this.platform.Service.TemperatureSensor)
-        if (existingTempSensor)
-          this.accessory.removeService(existingTempSensor)
-        this.temperatureService = undefined
-      }
+      // Only add a TemperatureSensor when there is a usable reading, but keep one already
+      // cached on the accessory (preserving HomeKit room placement and automations) — it
+      // reports No Response until a usable reading arrives.
+      const existingTempSensor = this.accessory.getService(this.platform.Service.TemperatureSensor)
+      this.temperatureService = tempUsable
+        ? (existingTempSensor || this.accessory.addService(this.platform.Service.TemperatureSensor))
+        : existingTempSensor
     }
 
-    // Humidity is gated on availability in both modes — not every sensor model reports it,
-    // and a fabricated percentage is worse than an absent accessory (see getUsableZoneHumidity).
-    if (humidityUsable) {
-      this.humidityService = this.accessory.getService(this.platform.Service.HumiditySensor)
-        || this.accessory.addService(this.platform.Service.HumiditySensor)
-    }
-    else {
-      const existingHumidity = this.accessory.getService(this.platform.Service.HumiditySensor)
-      if (existingHumidity)
-        this.accessory.removeService(existingHumidity)
-      this.humidityService = undefined
-    }
+    // Humidity is gated on availability when adding, but an already-cached HumiditySensor is
+    // kept (reporting No Response until a usable reading arrives) rather than removed.
+    const existingHumidity = this.accessory.getService(this.platform.Service.HumiditySensor)
+    this.humidityService = humidityUsable
+      ? (existingHumidity || this.accessory.addService(this.platform.Service.HumiditySensor))
+      : existingHumidity
 
-    // Battery service: only a wireless zone sensor whose serial resolves to a real reading
-    // (see resolveZoneSensor). Wired sensors have no battery at all, and an unresolvable
-    // wireless serial must never fall back to a fabricated level.
-    if (batteryUsable) {
-      this.batteryService = this.accessory.getService(this.platform.Service.Battery)
-        || this.accessory.addService(this.platform.Service.Battery)
-      this.lastGoodBattery = sensorInfo.batteryPct
-    }
-    else {
-      const existingBattery = this.accessory.getService(this.platform.Service.Battery)
-      if (existingBattery)
-        this.accessory.removeService(existingBattery)
-      this.batteryService = undefined
-    }
+    // Battery service: only add for a wireless zone sensor whose serial resolves to a real
+    // reading, but keep an already-cached Battery service when the sensor is temporarily
+    // absent (e.g. empty battery at restart) and report No Response until a reading arrives.
+    const existingBattery = this.accessory.getService(this.platform.Service.Battery)
+    this.batteryService = batteryUsable
+      ? (existingBattery || this.accessory.addService(this.platform.Service.Battery))
+      : existingBattery
 
     this.zoneService.setCharacteristic(this.platform.Characteristic.Name, accessory.displayName)
 
@@ -151,13 +148,14 @@ export class ZoneAccessory implements HapBinding {
 
       const { Perms } = this.platform.api.hap
       // Seed a legal value inside validValues (also records the current mode so a later switch
-      // into FAN holds the real mode rather than falling back to AUTO).
+      // into FAN holds the real mode rather than falling back to AUTO). Uses the non-throwing
+      // resolver so a preserved cached zone still initializes cleanly when RemoteZoneInfo is empty.
       this.zoneService.getCharacteristic(this.platform.Characteristic.TargetHeaterCoolerState)
         .setProps({
           validValues: this.allowedClimateModes.map(mode => toHapClimateTarget(this.platform.Characteristic, mode)),
           perms: [Perms.PAIRED_READ, Perms.NOTIFY],
         })
-        .updateValue(this.getTargetHeaterCoolerState())
+        .updateValue(this.resolveTargetHeaterCoolerState())
         .onGet(this.getTargetHeaterCoolerState.bind(this))
 
       this.zoneService.getCharacteristic(this.platform.Characteristic.CurrentTemperature)
@@ -170,6 +168,7 @@ export class ZoneAccessory implements HapBinding {
         this.heatRange,
         this.getHeatingThresholdTemperature.bind(this),
         this.setHeatingThresholdTemperature.bind(this),
+        clampHapSetpoint(controller.getZoneHeatSetpoint(zi), this.heatRange),
       )
 
       this.coolRange = controller.getZoneSetpointBounds(zi, 'cool')
@@ -179,6 +178,7 @@ export class ZoneAccessory implements HapBinding {
         this.coolRange,
         this.getCoolingThresholdTemperature.bind(this),
         this.setCoolingThresholdTemperature.bind(this),
+        clampHapSetpoint(controller.getZoneCoolSetpoint(zi), this.coolRange),
       )
     }
     else {
@@ -193,15 +193,14 @@ export class ZoneAccessory implements HapBinding {
     this.humidityService?.getCharacteristic(this.platform.Characteristic.CurrentRelativeHumidity)
       .onGet(this.getCurrentHumidity.bind(this))
 
-    // Connection-state visibility: a dropped sensor should read as "not responding" in the
-    // Home app rather than silently keep serving a stale temperature/humidity value. Placed
-    // on TemperatureSensor/HumiditySensor (both support the optional StatusActive
-    // characteristic) — HeaterCooler does not support it, so a heater-cooler-mode zone
-    // without a usable humidity reading has no service left to carry the signal.
+    // Connection-state visibility: a dropped or unreadable sensor should read as inactive
+    // in the Home app rather than silently keep serving a stale value. Placed on
+    // TemperatureSensor/HumiditySensor (both support the optional StatusActive characteristic)
+    // — HeaterCooler does not support it.
     this.temperatureService?.getCharacteristic(this.platform.Characteristic.StatusActive)
-      .onGet(this.getSensorActive.bind(this))
+      .onGet(this.getTemperatureSensorActive.bind(this))
     this.humidityService?.getCharacteristic(this.platform.Characteristic.StatusActive)
-      .onGet(this.getSensorActive.bind(this))
+      .onGet(this.getHumiditySensorActive.bind(this))
 
     this.batteryService?.getCharacteristic(this.platform.Characteristic.BatteryLevel)
       .onGet(this.getBatteryLevel.bind(this))
@@ -216,7 +215,8 @@ export class ZoneAccessory implements HapBinding {
 
   private pushCharacteristics(changed: Set<string>): void {
     const zi = this.zoneIndex
-    const prefix = `${NEO_PATHS.zones}[${zi}].`
+    const slotPath = `${NEO_PATHS.zones}[${zi}]`
+    const prefix = `${slotPath}.`
     const all = changed.has('*')
     const enabledChanged = changed.has(NEO_PATHS.user.enabledZones)
       || changed.has(`${NEO_PATHS.user.enabledZones}[${zi}]`)
@@ -231,7 +231,7 @@ export class ZoneAccessory implements HapBinding {
     // sensor, keyed by serial/designator rather than zone index — not caught by the `prefix`
     // check above, so it needs its own watch. One pass over the set, stopping at the first hit:
     // this runs for every zone on every update, including each temperature tick.
-    let mine = all || enabledChanged || masterChanged
+    let mine = all || enabledChanged || masterChanged || changed.has(NEO_PATHS.zones) || changed.has(slotPath)
     if (!mine) {
       for (const p of changed) {
         if (p.startsWith(prefix) || p.startsWith(NEO_PATHS.system.peripherals) || p.startsWith(NEO_PATHS.system.sensors)) {
@@ -243,23 +243,50 @@ export class ZoneAccessory implements HapBinding {
     if (!mine)
       return
 
+    // Push StatusActive first so it updates even when a sensor has no usable reading yet and
+    // its value getter throws HapStatusError(SERVICE_COMMUNICATION_FAILURE).
+    this.temperatureService?.updateCharacteristic(this.platform.Characteristic.StatusActive, this.getTemperatureSensorActive())
+    this.humidityService?.updateCharacteristic(this.platform.Characteristic.StatusActive, this.getHumiditySensorActive())
+
     if (this.platform.cfg.zonesAsHeaterCoolers) {
-      this.zoneService.updateCharacteristic(this.platform.Characteristic.Active, this.getActiveState())
-      this.zoneService.updateCharacteristic(this.platform.Characteristic.CurrentHeaterCoolerState, this.getCurrentHeaterCoolerState())
-      this.zoneService.updateCharacteristic(this.platform.Characteristic.TargetHeaterCoolerState, this.getTargetHeaterCoolerState())
-      this.zoneService.updateCharacteristic(this.platform.Characteristic.CurrentTemperature, this.getCurrentTemperature())
-      this.zoneService.updateCharacteristic(this.platform.Characteristic.HeatingThresholdTemperature, this.getHeatingThresholdTemperature())
-      this.zoneService.updateCharacteristic(this.platform.Characteristic.CoolingThresholdTemperature, this.getCoolingThresholdTemperature())
+      this.tryPushCharacteristic(this.zoneService, this.platform.Characteristic.Active, () => this.getActiveState())
+      this.tryPushCharacteristic(this.zoneService, this.platform.Characteristic.CurrentHeaterCoolerState, () => this.getCurrentHeaterCoolerState())
+      this.tryPushCharacteristic(this.zoneService, this.platform.Characteristic.TargetHeaterCoolerState, () => this.getTargetHeaterCoolerState())
+      this.tryPushCharacteristic(this.zoneService, this.platform.Characteristic.CurrentTemperature, () => this.getCurrentTemperature())
+      this.tryPushCharacteristic(this.zoneService, this.platform.Characteristic.HeatingThresholdTemperature, () => this.getHeatingThresholdTemperature())
+      this.tryPushCharacteristic(this.zoneService, this.platform.Characteristic.CoolingThresholdTemperature, () => this.getCoolingThresholdTemperature())
     }
     else {
-      this.zoneService.updateCharacteristic(this.platform.Characteristic.On, this.getEnableState())
-      this.temperatureService?.updateCharacteristic(this.platform.Characteristic.CurrentTemperature, this.getCurrentTemperature())
+      this.tryPushCharacteristic(this.zoneService, this.platform.Characteristic.On, () => this.getEnableState())
+      this.tryPushCharacteristic(this.temperatureService, this.platform.Characteristic.CurrentTemperature, () => this.getCurrentTemperature())
     }
-    this.humidityService?.updateCharacteristic(this.platform.Characteristic.CurrentRelativeHumidity, this.getCurrentHumidity())
-    this.temperatureService?.updateCharacteristic(this.platform.Characteristic.StatusActive, this.getSensorActive())
-    this.humidityService?.updateCharacteristic(this.platform.Characteristic.StatusActive, this.getSensorActive())
-    this.batteryService?.updateCharacteristic(this.platform.Characteristic.BatteryLevel, this.getBatteryLevel())
-    this.batteryService?.updateCharacteristic(this.platform.Characteristic.StatusLowBattery, this.getLowBatteryStatus())
+    this.tryPushCharacteristic(this.humidityService, this.platform.Characteristic.CurrentRelativeHumidity, () => this.getCurrentHumidity())
+    this.tryPushCharacteristic(this.batteryService, this.platform.Characteristic.BatteryLevel, () => this.getBatteryLevel())
+    this.tryPushCharacteristic(this.batteryService, this.platform.Characteristic.StatusLowBattery, () => this.getLowBatteryStatus())
+  }
+
+  private tryPushCharacteristic(
+    service: Service | undefined,
+    characteristic: Parameters<Service['updateCharacteristic']>[0],
+    read: () => CharacteristicValue,
+  ): void {
+    if (!service)
+      return
+    try {
+      service.updateCharacteristic(characteristic, read())
+    }
+    catch (error) {
+      // No usable reading yet (or zone currently unavailable) — leave HomeKit's onGet to
+      // report SERVICE_COMMUNICATION_FAILURE without aborting sibling characteristic pushes.
+      if (error instanceof this.platform.api.hap.HapStatusError)
+        return
+      throw error
+    }
+  }
+
+  private assertZoneAvailable(): void {
+    if (!this.platform.controller.isZoneAvailable(this.zoneIndex))
+      throw new this.platform.api.hap.HapStatusError(this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE)
   }
 
   private zoneName(): string {
@@ -271,18 +298,26 @@ export class ZoneAccessory implements HapBinding {
   }
 
   /**
-   * Never fabricated: the Battery service only exists (see constructor) once a real reading
-   * has been seen, and lastGoodBattery is seeded at that point — a momentarily-missing
-   * peripheral serves the last real value instead of inventing one.
+   * Never fabricated: returns the live or last known-good reading, or throws
+   * SERVICE_COMMUNICATION_FAILURE ("No Response") when a cached Battery service has not
+   * received a real reading since startup (or when the zone itself is unavailable).
    */
   getBatteryLevel(): CharacteristicValue {
+    this.assertZoneAvailable()
     const pct = this.platform.controller.getZoneSensor(this.zoneIndex).batteryPct
-    if (pct !== undefined)
+    if (pct !== undefined) {
       this.lastGoodBattery = pct
-    return this.lastGoodBattery ?? 100
+      return pct
+    }
+    if (this.lastGoodBattery !== undefined)
+      return this.lastGoodBattery
+    throw new this.platform.api.hap.HapStatusError(this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE)
   }
 
   getChargingState(): CharacteristicValue {
+    // Ensure the Battery service consistently reports No Response while unavailable or
+    // before any battery reading has arrived.
+    this.getBatteryLevel()
     return this.platform.Characteristic.ChargingState.NOT_CHARGEABLE
   }
 
@@ -298,13 +333,23 @@ export class ZoneAccessory implements HapBinding {
   }
 
   /**
-   * StatusActive on the TemperatureSensor/HumiditySensor: false only when the sensor is
-   * positively known to be disconnected (wireless Peripherals ConnectionState, or wired bus
-   * Sensors Detected). Unknown/unresolvable defaults to active — there's no positive signal
-   * of a problem, so no fault should be shown.
+   * StatusActive on TemperatureSensor: false when the zone is unavailable, the temperature
+   * reading is unusable, or the physical sensor is positively known to be disconnected.
    */
-  getSensorActive(): CharacteristicValue {
-    return this.platform.controller.getZoneSensor(this.zoneIndex).connected ?? true
+  getTemperatureSensorActive(): CharacteristicValue {
+    return this.platform.controller.isZoneAvailable(this.zoneIndex)
+      && this.platform.controller.getZoneTemperature(this.zoneIndex) !== undefined
+      && (this.platform.controller.getZoneSensor(this.zoneIndex).connected ?? true)
+  }
+
+  /**
+   * StatusActive on HumiditySensor: false when the zone is unavailable, the humidity reading
+   * is unusable, or the physical sensor is positively known to be disconnected.
+   */
+  getHumiditySensorActive(): CharacteristicValue {
+    return this.platform.controller.isZoneAvailable(this.zoneIndex)
+      && this.platform.controller.getZoneHumidity(this.zoneIndex) !== undefined
+      && (this.platform.controller.getZoneSensor(this.zoneIndex).connected ?? true)
   }
 
   async setEnableState(value: CharacteristicValue): Promise<void> {
@@ -313,27 +358,37 @@ export class ZoneAccessory implements HapBinding {
   }
 
   getEnableState(): CharacteristicValue {
+    this.assertZoneAvailable()
     return this.getEnabled()
   }
 
   /**
-   * Filtered through the same plausibility check that gates the service itself — in
-   * `zonesAsHeaterCoolers` mode CurrentTemperature is registered unconditionally, so serving
-   * the raw path would push the cloud's 3000 sentinel into a characteristic HAP caps at 100
-   * and log "supplied illegal value" every update. Last-known-good, as in outdoorTemp.ts.
+   * Filtered through the same plausibility check that gates the service itself — never serves
+   * the cloud's 3000 sentinel or a fabricated 0°C. Throws SERVICE_COMMUNICATION_FAILURE when
+   * the zone is unavailable or no valid reading has arrived yet.
    */
   getCurrentTemperature(): CharacteristicValue {
+    this.assertZoneAvailable()
     const temp = this.platform.controller.getZoneTemperature(this.zoneIndex)
-    if (temp !== undefined)
+    if (temp !== undefined) {
       this.lastGoodTemp = temp
-    return this.lastGoodTemp ?? 0
+      return temp
+    }
+    if (this.lastGoodTemp !== undefined)
+      return this.lastGoodTemp
+    throw new this.platform.api.hap.HapStatusError(this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE)
   }
 
   getCurrentHumidity(): CharacteristicValue {
+    this.assertZoneAvailable()
     const humidity = this.platform.controller.getZoneHumidity(this.zoneIndex)
-    if (humidity !== undefined)
+    if (humidity !== undefined) {
       this.lastGoodHumidity = humidity
-    return this.lastGoodHumidity ?? 0
+      return humidity
+    }
+    if (this.lastGoodHumidity !== undefined)
+      return this.lastGoodHumidity
+    throw new this.platform.api.hap.HapStatusError(this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE)
   }
 
   // HeaterCooler-specific methods — zones follow the master unit and cannot set its mode.
@@ -344,16 +399,23 @@ export class ZoneAccessory implements HapBinding {
   }
 
   getActiveState(): CharacteristicValue {
+    this.assertZoneAvailable()
     return this.platform.controller.isZoneActive(this.zoneIndex)
       ? this.platform.Characteristic.Active.ACTIVE
       : this.platform.Characteristic.Active.INACTIVE
   }
 
   getCurrentHeaterCoolerState(): CharacteristicValue {
+    this.assertZoneAvailable()
     return toHapCurrentHeaterCoolerState(
       this.platform.Characteristic,
       this.platform.controller.getZoneOperatingState(this.zoneIndex),
     )
+  }
+
+  private resolveTargetHeaterCoolerState(): CharacteristicValue {
+    const { target } = this.platform.controller.resolveMasterClimateTarget(this.allowedClimateModes)
+    return toHapClimateTarget(this.platform.Characteristic, target)
   }
 
   /**
@@ -363,11 +425,12 @@ export class ZoneAccessory implements HapBinding {
    * moment the system went fan-only.
    */
   getTargetHeaterCoolerState(): CharacteristicValue {
-    const { target } = this.platform.controller.resolveMasterClimateTarget(this.allowedClimateModes)
-    return toHapClimateTarget(this.platform.Characteristic, target)
+    this.assertZoneAvailable()
+    return this.resolveTargetHeaterCoolerState()
   }
 
   getHeatingThresholdTemperature(): CharacteristicValue {
+    this.assertZoneAvailable()
     return clampHapSetpoint(this.platform.controller.getZoneHeatSetpoint(this.zoneIndex), this.heatRange)
   }
 
@@ -380,6 +443,7 @@ export class ZoneAccessory implements HapBinding {
   }
 
   getCoolingThresholdTemperature(): CharacteristicValue {
+    this.assertZoneAvailable()
     return clampHapSetpoint(this.platform.controller.getZoneCoolSetpoint(this.zoneIndex), this.coolRange)
   }
 

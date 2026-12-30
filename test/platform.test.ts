@@ -368,4 +368,102 @@ describe('actronAirNeoPlatform', () => {
     expect(log2.error).toHaveBeenCalledWith('Accessory sync failed: HAP registry failed')
     expect(api2.matter.registerPlatformAccessories).toHaveBeenCalled()
   })
+
+  it('keeps a cached outdoor sensor on HAP and Matter when the startup reading is unusable, and omits it when uncached', async () => {
+    // Default fixture has LiveOutdoorTemp_oC: 3000 and AmbientSensErr: true (unusable).
+    const log = createMockLog()
+    const api = makeApi({ matterEnabled: true })
+    const fake = createFakeNeoTransport()
+    const p = createPlatform(log, { platform: 'ActronAirNeo', name: 'x', refreshToken: 'rt' }, api, fake.transport)
+
+    const cachedHapOutdoor = new FakePlatformAccessory('Outdoor Temperature', 'uuid-neo-outdoor-temp', {
+      cachedServices: [FakeServiceTokens.TemperatureSensor],
+    })
+    const cachedMatterOutdoor = {
+      UUID: 'matter-uuid-matter:neo-outdoor-temp',
+      displayName: 'Outdoor Temperature',
+      context: {
+        device: { id: 'neo-outdoor-temp', displayName: 'Outdoor Temperature', kind: 'outdoorTemp' },
+      },
+    } as never
+    p.configureAccessory(cachedHapOutdoor as never)
+    p.configureMatterAccessory(cachedMatterOutdoor)
+
+    await p.discoverDevices()
+
+    expect(api.unregisterPlatformAccessories).not.toHaveBeenCalled()
+    expect(api.matter.unregisterPlatformAccessories).not.toHaveBeenCalled()
+    expect(p.accessories).toContain(cachedHapOutdoor)
+    expect(api.matter.registerPlatformAccessories).toHaveBeenCalledWith(
+      '@homebridge-plugins/homebridge-actronair-neo',
+      'ActronAirNeo',
+      expect.arrayContaining([
+        expect.objectContaining({ UUID: 'matter-uuid-matter:neo-outdoor-temp' }),
+      ]),
+    )
+
+    // Without cache, an unusable startup outdoor reading does NOT register a new outdoor accessory.
+    const apiUncached = makeApi({ matterEnabled: true })
+    const pUncached = createPlatform(createMockLog(), { platform: 'ActronAirNeo', name: 'x', refreshToken: 'rt' }, apiUncached, createFakeNeoTransport().transport)
+    await pUncached.discoverDevices()
+
+    const hapKinds = apiUncached.registerPlatformAccessories.mock.calls.flatMap(
+      (call: unknown[]) => (call[2] as Array<{ context: { device: { kind: string } } }>).map(a => a.context.device.kind),
+    )
+    expect(hapKinds).not.toContain('outdoorTemp')
+    const matterUuids = (apiUncached.matter.registerPlatformAccessories.mock.calls[0]?.[2] as Array<{ UUID: string }> ?? []).map(a => a.UUID)
+    expect(matterUuids).not.toContain('matter-uuid-matter:neo-outdoor-temp')
+  })
+
+  it('keeps cached HAP and Matter zones when discovery returns an empty zone list', async () => {
+    const emptyZoneStatus = structuredClone(fixtureRestStatus)
+    emptyZoneStatus.lastKnownState.RemoteZoneInfo = []
+
+    const log = createMockLog()
+    const api = makeApi({ matterEnabled: true })
+    const fake = createFakeNeoTransport({
+      status: () => jsonResponse(emptyZoneStatus),
+    })
+    const p = createPlatform(log, { platform: 'ActronAirNeo', name: 'x', refreshToken: 'rt' }, api, fake.transport)
+
+    const cachedHapZone = new FakePlatformAccessory('Zone A', 'uuid-zone-0', {
+      cachedServices: [FakeServiceTokens.Switch, FakeServiceTokens.TemperatureSensor],
+    })
+    cachedHapZone.context.device = {
+      id: 'zone-0',
+      displayName: 'Zone A',
+      kind: 'zone',
+      zoneIndex: 0,
+    }
+    const cachedMatterZone = {
+      UUID: 'matter-uuid-matter:zone-0',
+      displayName: 'Zone A',
+      context: {
+        device: {
+          id: 'zone-0',
+          displayName: 'Zone A',
+          kind: 'zone',
+          zoneIndex: 0,
+        },
+      },
+      parts: [
+        { id: 'temperature' },
+      ],
+    } as never
+    p.configureAccessory(cachedHapZone as never)
+    p.configureMatterAccessory(cachedMatterZone)
+
+    await p.discoverDevices()
+
+    expect(api.unregisterPlatformAccessories).not.toHaveBeenCalled()
+    expect(api.matter.unregisterPlatformAccessories).not.toHaveBeenCalled()
+    expect(p.accessories).toContain(cachedHapZone)
+    expect(api.matter.registerPlatformAccessories).toHaveBeenCalledWith(
+      '@homebridge-plugins/homebridge-actronair-neo',
+      'ActronAirNeo',
+      expect.arrayContaining([
+        expect.objectContaining({ UUID: 'matter-uuid-matter:zone-0' }),
+      ]),
+    )
+  })
 })

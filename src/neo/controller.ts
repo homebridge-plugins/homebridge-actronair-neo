@@ -383,6 +383,15 @@ export class NeoHvacController {
   }
 
   /**
+   * Whether zone `zoneIndex` is currently present and enabled in `RemoteZoneInfo`.
+   * False when discovery returned an empty zone list (so preserved cached zones report
+   * No Response until zone data arrives) or when the slot is absent.
+   */
+  isZoneAvailable(zoneIndex: number): boolean {
+    return this.state.read(zonePath(zoneIndex, 'NV_Exists')) === true
+  }
+
+  /**
    * Authoritative damper enablement from `UserAirconSettings.EnabledZones[zoneIndex]`.
    * Reflects the zone's enabled state directly even when Master is off (switch-mode semantics).
    */
@@ -432,6 +441,8 @@ export class NeoHvacController {
 
   async setZoneEnabled(zoneIndex: number, enabled: boolean): Promise<void> {
     this.assertValidZoneIndex(zoneIndex)
+    this.ensureOnline()
+    this.ensureZoneAvailable(zoneIndex)
     await this.runCommand(
       enabled ? NeoCommand.ZONE_ENABLE : NeoCommand.ZONE_DISABLE,
       { zoneIndex },
@@ -463,6 +474,7 @@ export class NeoHvacController {
     if (!Number.isFinite(tempC))
       throw new NeoControlError('invalid-value', `Invalid Zone ${mode} setpoint: ${tempC}`)
     this.ensureOnline()
+    this.ensureZoneAvailable(zoneIndex)
 
     const bounds = resolveSetpointBounds(this.state, mode, zoneIndex)
     const target = Math.min(Math.max(tempC, bounds.min), bounds.max)
@@ -517,6 +529,11 @@ export class NeoHvacController {
   private ensureOnline(): void {
     if (!this.state.cloudConnected)
       throw new NeoControlError('offline', 'ActronAir Master Controller is offline')
+  }
+
+  private ensureZoneAvailable(zoneIndex: number): void {
+    if (!this.isZoneAvailable(zoneIndex))
+      throw new NeoControlError('offline', `Zone ${zoneIndex} is currently unavailable`)
   }
 
   private async runCommand(

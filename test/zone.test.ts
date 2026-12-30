@@ -458,7 +458,8 @@ describe('zoneAccessory sensors (battery, temperature, humidity)', () => {
     })
     const sentinelAcc = new FakeAccessory('Zone A')
     void new ZoneAccessory(sentinelPlatform, sentinelAcc as never, 0)
-    expect(sentinelAcc.getService(ServiceTypes.HeaterCooler)!.getCharacteristic(CharacteristicTypes.CurrentTemperature).invokeGet()).not.toBe(3000)
+    expect(() => sentinelAcc.getService(ServiceTypes.HeaterCooler)!.getCharacteristic(CharacteristicTypes.CurrentTemperature).invokeGet())
+      .toThrow(expect.objectContaining({ hapStatus: -70402 }))
 
     const { platform, state } = makePlatform({ zonesAsHeaterCoolers: true })
     const accessory = new FakeAccessory('Zone A')
@@ -468,6 +469,153 @@ describe('zoneAccessory sensors (battery, temperature, humidity)', () => {
 
     state.applyDelta({ 'RemoteZoneInfo[0].LiveTemp_oC': 3000 })
     expect(char.invokeGet()).toBe(21.2)
+  })
+
+  it('keeps cached TemperatureSensor, HumiditySensor, and Battery when readings are absent at startup, reports No Response, and recovers when readings return', () => {
+    const { platform, state } = makePlatform({
+      zonesAsHeaterCoolers: false,
+      mutateRaw: (raw) => {
+        const zone = (raw.lastKnownState.RemoteZoneInfo as unknown as Record<string, unknown>[])[0]
+        zone.LiveTemp_oC = 3000
+        delete zone.LiveHumidity_pc
+        raw.lastKnownState.AirconSystem.Peripherals = raw.lastKnownState.AirconSystem.Peripherals
+          .filter((p: { SerialNumber: string }) => p.SerialNumber !== 'SN000003')
+      },
+    })
+    const cached = new FakeAccessory('Zone A', {
+      cachedServices: [
+        ServiceTypes.Switch,
+        ServiceTypes.TemperatureSensor,
+        ServiceTypes.HumiditySensor,
+        ServiceTypes.Battery,
+      ],
+    })
+    void new ZoneAccessory(platform, cached as never, 0)
+
+    // None of the cached sensor services were removed.
+    expect(cached.removedServices).toEqual([])
+    const tempSvc = cached.getService(ServiceTypes.TemperatureSensor)!
+    const humiditySvc = cached.getService(ServiceTypes.HumiditySensor)!
+    const batterySvc = cached.getService(ServiceTypes.Battery)!
+    expect(tempSvc).toBeDefined()
+    expect(humiditySvc).toBeDefined()
+    expect(batterySvc).toBeDefined()
+
+    // Zone switch itself still works while sensors have no readings, and state pushes do not abort sibling updates.
+    const onChar = cached.getService(ServiceTypes.Switch)!.getCharacteristic(CharacteristicTypes.On)
+    expect(onChar.invokeGet()).toBe(true)
+    state.applyDelta({
+      'UserAirconSettings.EnabledZones': [
+        false,
+        false,
+        false,
+        false,
+        true,
+        false,
+        false,
+        false,
+      ],
+    })
+    expect(onChar.value).toBe(false)
+    expect(tempSvc.getCharacteristic(CharacteristicTypes.StatusActive).value).toBe(false)
+    expect(humiditySvc.getCharacteristic(CharacteristicTypes.StatusActive).value).toBe(false)
+
+    // Each sensor shows No Response (SERVICE_COMMUNICATION_FAILURE) and StatusActive false.
+    expect(() => tempSvc.getCharacteristic(CharacteristicTypes.CurrentTemperature).invokeGet())
+      .toThrow(expect.objectContaining({ hapStatus: -70402 }))
+    expect(tempSvc.getCharacteristic(CharacteristicTypes.StatusActive).invokeGet()).toBe(false)
+    expect(() => humiditySvc.getCharacteristic(CharacteristicTypes.CurrentRelativeHumidity).invokeGet())
+      .toThrow(expect.objectContaining({ hapStatus: -70402 }))
+    expect(humiditySvc.getCharacteristic(CharacteristicTypes.StatusActive).invokeGet()).toBe(false)
+    expect(() => batterySvc.getCharacteristic(CharacteristicTypes.BatteryLevel).invokeGet())
+      .toThrow(expect.objectContaining({ hapStatus: -70402 }))
+    expect(() => batterySvc.getCharacteristic(CharacteristicTypes.ChargingState).invokeGet())
+      .toThrow(expect.objectContaining({ hapStatus: -70402 }))
+    expect(() => batterySvc.getCharacteristic(CharacteristicTypes.StatusLowBattery).invokeGet())
+      .toThrow(expect.objectContaining({ hapStatus: -70402 }))
+
+    // When a fresh reading arrives (e.g. battery replaced), all three sensors recover without aborting each other.
+    const fullSnapshot = StatusResponseSchema.parse(
+      JSON.parse(readFileSync('test/fixtures/rest-status.json', 'utf8')),
+    ).lastKnownState
+    state.replace(fullSnapshot)
+
+    expect(tempSvc.getCharacteristic(CharacteristicTypes.CurrentTemperature).invokeGet()).toBe(21.2)
+    expect(tempSvc.getCharacteristic(CharacteristicTypes.StatusActive).invokeGet()).toBe(true)
+    expect(humiditySvc.getCharacteristic(CharacteristicTypes.CurrentRelativeHumidity).invokeGet()).toBe(66.5)
+    expect(humiditySvc.getCharacteristic(CharacteristicTypes.StatusActive).invokeGet()).toBe(true)
+    expect(batterySvc.getCharacteristic(CharacteristicTypes.BatteryLevel).invokeGet()).toBe(52)
+    expect(batterySvc.getCharacteristic(CharacteristicTypes.ChargingState).invokeGet())
+      .toBe(CharacteristicTypes.ChargingState.NOT_CHARGEABLE)
+    expect(batterySvc.getCharacteristic(CharacteristicTypes.StatusLowBattery).invokeGet())
+      .toBe(CharacteristicTypes.StatusLowBattery.BATTERY_LEVEL_NORMAL)
+
+    // After valid readings were seen, a subsequent dropout retains last known-good values while marking StatusActive false.
+    const droppedSnapshot = structuredClone(fullSnapshot)
+    droppedSnapshot.RemoteZoneInfo[0].LiveHumidity_pc = 3000
+    droppedSnapshot.AirconSystem!.Peripherals = []
+    state.replace(droppedSnapshot)
+
+    expect(humiditySvc.getCharacteristic(CharacteristicTypes.CurrentRelativeHumidity).invokeGet()).toBe(66.5)
+    expect(humiditySvc.getCharacteristic(CharacteristicTypes.StatusActive).invokeGet()).toBe(false)
+    expect(batterySvc.getCharacteristic(CharacteristicTypes.BatteryLevel).invokeGet()).toBe(52)
+  })
+
+  it('reports No Response across switch and heaterCooler modes when RemoteZoneInfo is empty and recovers when zone data returns', async () => {
+    const emptyZones = (raw: { lastKnownState: Record<string, never> }) => {
+      raw.lastKnownState.RemoteZoneInfo = [] as never
+    }
+
+    // Switch mode
+    const switchHarness = makePlatform({ zonesAsHeaterCoolers: false, mutateRaw: emptyZones })
+    const switchAcc = new FakeAccessory('Zone A', {
+      cachedServices: [
+        ServiceTypes.Switch,
+        ServiceTypes.TemperatureSensor,
+        ServiceTypes.HumiditySensor,
+        ServiceTypes.Battery,
+      ],
+    })
+    void new ZoneAccessory(switchHarness.platform, switchAcc as never, 0)
+
+    const onChar = switchAcc.getService(ServiceTypes.Switch)!.getCharacteristic(CharacteristicTypes.On)
+    expect(() => onChar.invokeGet()).toThrow(expect.objectContaining({ hapStatus: -70402 }))
+    await expect(onChar.invokeSet(true)).rejects.toMatchObject({ hapStatus: -70402 })
+    expect(switchAcc.getService(ServiceTypes.TemperatureSensor)!.getCharacteristic(CharacteristicTypes.StatusActive).invokeGet()).toBe(false)
+    expect(switchAcc.getService(ServiceTypes.HumiditySensor)!.getCharacteristic(CharacteristicTypes.StatusActive).invokeGet()).toBe(false)
+
+    // HeaterCooler mode
+    const hcHarness = makePlatform({ zonesAsHeaterCoolers: true, mutateRaw: emptyZones })
+    const hcAcc = new FakeAccessory('Zone A', {
+      cachedServices: [ServiceTypes.HeaterCooler, ServiceTypes.HumiditySensor, ServiceTypes.Battery],
+    })
+    void new ZoneAccessory(hcHarness.platform, hcAcc as never, 0)
+
+    const hcSvc = hcAcc.getService(ServiceTypes.HeaterCooler)!
+    expect(() => hcSvc.getCharacteristic(CharacteristicTypes.Active).invokeGet()).toThrow(expect.objectContaining({ hapStatus: -70402 }))
+    expect(() => hcSvc.getCharacteristic(CharacteristicTypes.CurrentHeaterCoolerState).invokeGet()).toThrow(expect.objectContaining({ hapStatus: -70402 }))
+    expect(() => hcSvc.getCharacteristic(CharacteristicTypes.TargetHeaterCoolerState).invokeGet()).toThrow(expect.objectContaining({ hapStatus: -70402 }))
+    expect(() => hcSvc.getCharacteristic(CharacteristicTypes.CurrentTemperature).invokeGet()).toThrow(expect.objectContaining({ hapStatus: -70402 }))
+    expect(() => hcSvc.getCharacteristic(CharacteristicTypes.HeatingThresholdTemperature).invokeGet()).toThrow(expect.objectContaining({ hapStatus: -70402 }))
+    expect(() => hcSvc.getCharacteristic(CharacteristicTypes.CoolingThresholdTemperature).invokeGet()).toThrow(expect.objectContaining({ hapStatus: -70402 }))
+    await expect(hcSvc.getCharacteristic(CharacteristicTypes.Active).invokeSet(CharacteristicTypes.Active.ACTIVE))
+      .rejects
+      .toMatchObject({ hapStatus: -70402 })
+    await expect(hcSvc.getCharacteristic(CharacteristicTypes.CoolingThresholdTemperature).invokeSet(23))
+      .rejects
+      .toMatchObject({ hapStatus: -70402 })
+
+    // Recovery when RemoteZoneInfo arrives
+    const fullSnapshot = StatusResponseSchema.parse(
+      JSON.parse(readFileSync('test/fixtures/rest-status.json', 'utf8')),
+    ).lastKnownState
+    switchHarness.state.replace(fullSnapshot)
+    hcHarness.state.replace(fullSnapshot)
+
+    expect(onChar.value).toBe(true)
+    expect(onChar.invokeGet()).toBe(true)
+    expect(hcSvc.getCharacteristic(CharacteristicTypes.CurrentTemperature).value).toBe(21.2)
+    expect(hcSvc.getCharacteristic(CharacteristicTypes.Active).invokeGet()).toBe(CharacteristicTypes.Active.INACTIVE)
   })
 })
 

@@ -1,5 +1,5 @@
 import type { API, MatterAccessory } from 'homebridge'
-import type { Discovered } from '../discovered.js'
+import type { Discovered, SyncOptions } from '../discovered.js'
 import type { CachedThermostatAttributes } from './thermostat.js'
 import type { MatterBinding, MatterBridgeHost } from './types.js'
 import { PLATFORM_NAME, PLUGIN_NAME } from '../settings.js'
@@ -68,12 +68,36 @@ export class MatterBridge {
    * - updates metadata and refreshes state for endpoints already registered this session;
    * - removes stale tracking only after `unregisterPlatformAccessories` resolves.
    */
-  async sync(discovered: Discovered[]): Promise<void> {
+  async sync(discovered: Discovered[], options?: SyncOptions): Promise<void> {
     if (!this.isSupported || this.disposed)
       return
     const matter = this.host.api.matter
     if (!matter)
       return
+
+    let devices = discovered
+    if (options?.preserveCachedZones) {
+      const cachedZones: Discovered[] = []
+      for (const acc of this.accessories.values()) {
+        const cachedDevice = acc.context?.device as Discovered | undefined
+        if (cachedDevice?.kind === 'zone' && typeof cachedDevice.zoneIndex === 'number') {
+          cachedZones.push({
+            id: cachedDevice.id ?? `zone-${cachedDevice.zoneIndex}`,
+            displayName: acc.displayName,
+            kind: 'zone',
+            zoneIndex: cachedDevice.zoneIndex,
+            onlyIfCached: true,
+          })
+        }
+      }
+      if (cachedZones.length > 0) {
+        this.host.log.warn(`Discovery returned no zones — keeping ${cachedZones.length} cached Matter zone accessories until zone data arrives.`)
+        devices = [
+          ...discovered,
+          ...cachedZones,
+        ]
+      }
+    }
 
     interface PendingRegister {
       accessory: MatterAccessory
@@ -91,17 +115,20 @@ export class MatterBridge {
     const toRegister: PendingRegister[] = []
     const toUpdate: PendingUpdate[] = []
 
-    for (const device of discovered) {
+    for (const device of devices) {
       const uuid = matter.uuid.generate(`matter:${device.id}`)
+      const existing = this.accessories.get(uuid)
+      if (device.onlyIfCached && !existing)
+        continue
       // Reserve the identity first so a build failure never unregisters a cached accessory.
       wanted.add(uuid)
-      const existing = this.accessories.get(uuid)
+      const { onlyIfCached: _onlyIfCached, ...deviceInfo } = device
       let built: { accessory: MatterAccessory, binding: MatterBinding }
       try {
-        built = this.buildDevice(device, existing)
+        built = this.buildDevice(deviceInfo, existing)
       }
       catch (error) {
-        this.host.log.error(`Failed to build Matter accessory for "${device.displayName}": ${(error as Error).message}`)
+        this.host.log.error(`Failed to build Matter accessory for "${deviceInfo.displayName}": ${(error as Error).message}`)
         continue
       }
 
@@ -220,7 +247,7 @@ export class MatterBridge {
   ): { accessory: MatterAccessory, binding: MatterBinding } {
     switch (device.kind) {
       case 'master':
-        return buildMasterMatterAccessory(this.host, device)
+        return buildMasterMatterAccessory(this.host, device, cached)
       case 'zone':
         return buildZoneMatterAccessory(this.host, device, cached)
       case 'away':
